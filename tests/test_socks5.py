@@ -276,7 +276,19 @@ def test_socks5_request_ipv6(
     "atype,addr,expected_atype,expected_addr",
     [
         (b"\x01", b"\x7f\x00\x00\x01", SOCKS5AType.IPV4_ADDRESS, "127.0.0.1"),
-        (b"\x03", b"localhost", SOCKS5AType.DOMAIN_NAME, "localhost"),
+        (b"\x03", b"\x09localhost", SOCKS5AType.DOMAIN_NAME, "localhost"),
+        (
+            b"\x03",
+            bytes([135]) + b"a" * 63 + b"." + b"b" * 63 + b".example",
+            SOCKS5AType.DOMAIN_NAME,
+            "a" * 63 + "." + "b" * 63 + ".example",
+        ),
+        (
+            b"\x03",
+            bytes([200]) + b"x" * 200,
+            SOCKS5AType.DOMAIN_NAME,
+            "x" * 200,
+        ),
         (
             b"\x04",
             b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01",
@@ -319,6 +331,10 @@ def test_socks5_reply_success(
         b"\x00\x00\x00\x01\x7f\x00\x00\x01\x048",  # incorrect protocol version
         b"\x05\x00\x00\x01\x7f\x00\x00\x01\x04",  # missing one byte of port number
         b"\x05\x00\x00\x01\x7f\x00\x00\x048",  # missing one byte of address
+        b"\x05\x00\x00\x03\x048",  # domain reply missing length octet
+        b"\x05\x00\x00\x03\x05localhost\x048",  # domain length octet mismatch
+        b"\x05\x00\x00\x03localhost\x048",  # domain missing length prefix
+        b"\x05\x00\x00\x01",  # truncated reply shorter than header + port
     ],
 )
 def test_socks5_receive_malformed_data(
@@ -333,7 +349,7 @@ def test_socks5_receive_malformed_data(
     "atype,addr,expected_atype,expected_addr",
     [
         (b"\x01", b"\x7f\x00\x00\x01", SOCKS5AType.IPV4_ADDRESS, "127.0.0.1"),
-        (b"\x03", b"localhost", SOCKS5AType.DOMAIN_NAME, "localhost"),
+        (b"\x03", b"\x09localhost", SOCKS5AType.DOMAIN_NAME, "localhost"),
         (
             b"\x04",
             b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01",
@@ -366,3 +382,27 @@ def test_socks5_reply_error(
     assert reply == SOCKS5Reply(
         reply_code=error_code, atype=expected_atype, addr=expected_addr, port=1080
     )
+
+
+def test_socks5_reply_domain_length_octet() -> None:
+    for name in (
+        b"example.com",
+        b"a" * 127,
+        b"a" * 128,
+        b"a" * 63 + b"." + b"b" * 63 + b".example",
+        b"z" * 255,
+    ):
+        raw = b"\x05\x00\x00\x03" + bytes([len(name)]) + name + (80).to_bytes(2, "big")
+        reply = SOCKS5Reply.loads(raw)
+        assert reply.atype == SOCKS5AType.DOMAIN_NAME
+        assert reply.addr == name.decode("ascii")
+        assert reply.port == 80
+
+    for bad in (
+        b"\x05\x00\x00\x03" + (80).to_bytes(2, "big"),
+        b"\x05\x00\x00\x03\x05abc" + (80).to_bytes(2, "big"),
+        b"\x05\x00\x00\x03\x02abcd" + (80).to_bytes(2, "big"),
+        b"\x05\x00\x00\x03example.com" + (80).to_bytes(2, "big"),
+    ):
+        with pytest.raises(ProtocolError):
+            SOCKS5Reply.loads(bad)

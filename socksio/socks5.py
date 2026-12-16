@@ -250,16 +250,24 @@ class SOCKS5Reply(typing.NamedTuple):
         Raises:
             ProtocolError: If the data does not match the spec.
         """
-        if data[0:1] != b"\x05":
+        if len(data) < 6 or data[0:1] != b"\x05":
             raise ProtocolError("Malformed reply")
 
         try:
             atype = SOCKS5AType(data[3:4])
+            encoded_addr = data[4:-2]
+            if atype == SOCKS5AType.DOMAIN_NAME:
+                # RFC 1928 section 5: the first octet is the length of the name.
+                if not encoded_addr or encoded_addr[0] != len(encoded_addr) - 1:
+                    raise ProtocolError("Malformed reply")
+                encoded_addr = encoded_addr[1:]
 
             return cls(
                 reply_code=SOCKS5ReplyCode(data[1:2]),
                 atype=atype,
-                addr=decode_address(AddressType.from_socks5_atype(atype), data[4:-2]),
+                addr=decode_address(
+                    AddressType.from_socks5_atype(atype), encoded_addr
+                ),
                 port=int.from_bytes(data[-2:], byteorder="big"),
             )
         except ValueError as exc:
